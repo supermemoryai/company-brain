@@ -81,18 +81,23 @@ class SlackGroup extends HttpApiGroup.make("slack")
 	.add(slackEvents("/brain/slack/events", "brainEvents"))
 	.annotateMerge(OpenApi.annotations({ title: "Slack", description: "Slack Events API webhook" })) {}
 
-const SlackChannelId = Schema.String.check(Schema.isPattern(/^[CDG][A-Z0-9]{4,30}$/))
+const SLACK_CHANNEL_ID = /^[CDG][A-Z0-9]{4,30}$/
+
+const ChannelOverrides = Schema.Record(
+	Schema.String,
+	Schema.NullOr(Schema.Literals(BRAIN_CHANNEL_PROACTIVITY)),
+).check(
+	Schema.makeFilter((channels) =>
+		Object.keys(channels).every((id) => SLACK_CHANNEL_ID.test(id)) || "Expected Slack channel ids as keys",
+	),
+)
 
 const SettingsPatch = Schema.Struct({
 	proactivity: Schema.optional(
 		Schema.NullOr(
 			Schema.Struct({
 				default: Schema.optional(Schema.NullOr(Schema.Literals(BRAIN_PROACTIVITY_DEFAULTS))),
-				channels: Schema.optional(
-					Schema.NullOr(
-						Schema.Record(SlackChannelId, Schema.NullOr(Schema.Literals(BRAIN_CHANNEL_PROACTIVITY))),
-					),
-				),
+				channels: Schema.optional(Schema.NullOr(ChannelOverrides)),
 			}),
 		),
 	),
