@@ -4,10 +4,8 @@ import type {
 	WebSearchResponse,
 	WebWebScrapeMdResponse,
 } from "context.dev/resources/web"
-import * as Cause from "effect/Cause"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Exit from "effect/Exit"
 import { pipe } from "effect/Function"
 import * as Schedule from "effect/Schedule"
 
@@ -36,7 +34,7 @@ export function hasContextWeb(env: Env): boolean {
 
 type HttpError = { status?: number; headers?: Headers }
 
-// Status, not instanceof — survives Effect's FiberFailure wrapper and duplicate SDK copies.
+// Status, not instanceof, so duplicate SDK copies still match.
 export function isRateLimited(error: unknown): boolean {
 	return (error as HttpError | null)?.status === 429
 }
@@ -49,20 +47,11 @@ function retryAfter(error: unknown): Duration.Duration {
 		: Duration.zero
 }
 
-// Longer of our jittered backoff and the server's Retry-After, so a header-less 429 still waits.
-// One retry only: Retry-After is already capped at 30s, so this bounds the whole call at ~31s.
-const rateLimitSchedule = Schedule.delayedSchedule(
-	Schedule.zipWith(
-		Schedule.delays(
-			Schedule.jittered(
-				Schedule.intersect(
-					Schedule.exponential("1 second", 2),
-					Schedule.recurs(1),
-				),
-			),
-		),
-		Schedule.fromFunction(retryAfter),
-		Duration.max,
+const rateLimitSchedule = Schedule.exponential("1 second", 2).pipe(
+	Schedule.jittered,
+	Schedule.setInputType<unknown>(),
+	Schedule.modifyDelay(({ input, duration }) =>
+		Effect.succeed(Duration.max(duration, retryAfter(input))),
 	),
 )
 
@@ -92,19 +81,24 @@ export function creditsUsd(result: Metered | undefined): number {
 	return (result?.key_metadata?.credits_consumed ?? 0) * USD_PER_CREDIT
 }
 
+// One 429 retry after the longer of jittered backoff and Retry-After, so a call stays under ~31s.
 async function call<T>(
 	tag: string,
 	tool: string,
 	run: () => Promise<{ data: T; response: Response }>,
 ): Promise<T> {
-	const exit = await Effect.runPromiseExit(
+	return Effect.runPromise(
 		pipe(
 			Effect.tryPromise({ try: run, catch: (error) => error }),
 			Effect.tap(({ response }) =>
 				Effect.sync(() => logQuota(tag, tool, response.headers)),
 			),
 			Effect.map(({ data }) => data),
-			Effect.retry({ schedule: rateLimitSchedule, while: isRateLimited }),
+			Effect.retry({
+				schedule: rateLimitSchedule,
+				times: 1,
+				while: isRateLimited,
+			}),
 			Effect.tapError((error) =>
 				isRateLimited(error)
 					? Effect.sync(() =>
@@ -116,9 +110,6 @@ async function call<T>(
 			),
 		),
 	)
-	if (Exit.isSuccess(exit)) return exit.value
-	// Rethrow the provider's error, not Effect's FiberFailure wrapper.
-	throw Cause.squash(exit.cause)
 }
 
 export function contextSearch(

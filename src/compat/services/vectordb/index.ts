@@ -6,7 +6,7 @@ import type Supermemory from "supermemory"
  * the supermemory client instead: search and forget are API calls, so callers
  * that only pass the handle through keep working unchanged.
  */
-export class VectorDBService extends Context.Tag("VectorDBService")<
+export class VectorDBService extends Context.Service<
 	VectorDBService,
 	Supermemory
->() {}
+>()("VectorDBService") {}
