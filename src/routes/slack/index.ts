@@ -532,338 +532,322 @@ function parseSkillInteractionPayload(rawBody: Uint8Array): {
 	return null
 }
 
-export const slackRoutes = new Hono<AppContext>()
-	.post("/events", async (c) => {
-		const rawBody = new Uint8Array(await c.req.raw.clone().arrayBuffer())
-		const credentials = await slackCredentials(c.env)
-		if (!credentials) {
-			// Slack checks this URL the moment the app is created from the manifest,
-			// before its signing secret has been pasted into /setup. Echoing the
-			// challenge reveals nothing and saves a manual "Retry" in Slack later.
-			try {
-				const body = JSON.parse(new TextDecoder().decode(rawBody)) as {
-					type?: string
-					challenge?: unknown
-				}
-				if (body.type === "url_verification" && typeof body.challenge === "string") {
-					return c.json({ challenge: body.challenge })
-				}
-			} catch {}
-			return c.json({ error: "Slack is not configured yet" }, 503)
-		}
-		const signingSecret = credentials.signingSecret
+export type SlackEventReply = { status: number; body: unknown }
 
-		if (!verifySlackSignature(rawBody, c.req.raw.headers, signingSecret)) {
-			return c.json({ error: "invalid signature" }, 401)
+// Routes one verified Slack event envelope; signature and body parsing happen in the HttpApi handler.
+export async function dispatchSlackEvent(
+	env: Env,
+	executionCtx: ExecutionContext,
+	headers: Headers,
+	envelope: unknown,
+): Promise<SlackEventReply> {
+	const reply = (body: unknown, status = 200): SlackEventReply => ({
+		status,
+		body,
+	})
+	// team_join first: its nested user object fails the generic inner schema.
+	const teamJoin = SlackTeamJoinEnvelopeSchema.safeParse(envelope)
+	if (teamJoin.success) {
+		const { team_id, event_id, event } = teamJoin.data
+		const joinKv = env.BRAIN_KV
+		const joinKey = `slack:evt:${event_id}`
+		if (joinKv) {
+			const seen = await joinKv.get(joinKey).catch(() => null)
+			if (seen) return reply({ ok: true })
+		} else if (isSlackRetry(headers)) {
+			return reply({ ok: true })
 		}
-
-		let envelope: unknown
-		try {
-			envelope = JSON.parse(new TextDecoder().decode(rawBody))
-		} catch {
-			return c.json({ error: "invalid json" }, 400)
-		}
-
-		// team_join first: its nested user object fails the generic inner schema.
-		const teamJoin = SlackTeamJoinEnvelopeSchema.safeParse(envelope)
-		if (teamJoin.success) {
-			const { team_id, event_id, event } = teamJoin.data
-			const joinKv = c.env.BRAIN_KV
-			const joinKey = `slack:evt:${event_id}`
-			if (joinKv) {
-				const seen = await joinKv.get(joinKey).catch(() => null)
-				if (seen) return c.json({ ok: true })
-			} else if (isSlackRetry(c.req.raw.headers)) {
-				return c.json({ ok: true })
-			}
-			const ws = await loadWorkspace(c.env, team_id)
-			if (!ws) return c.json({ ok: true })
-			// Cast: the agents RPC stub type silently drops newly-added DO methods.
-			const agent = (await getAgentByName(
-				c.env.COMPANY_BRAIN_AGENT,
-				ws.orgId,
-			)) as unknown as CompanyBrainAgent
-			c.executionCtx.waitUntil(
-				(async () => {
-					try {
-						const terminal = await agent.onSlackTeamJoin({
-							teamId: team_id,
-							user: event.user,
-						})
-						// Only dedup terminal outcomes so Slack's retries can redeliver
-						// after transient send failures.
-						if (terminal && joinKv) {
-							await joinKv
-								.put(joinKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
-								.catch(() => {})
-						}
-					} catch (err) {
-						console.error("[slack] onSlackTeamJoin failed:", err)
-					}
-				})(),
-			)
-			return c.json({ ok: true })
-		}
-
-		const userChange = SlackUserChangeEnvelopeSchema.safeParse(envelope)
-		if (userChange.success) {
-			const { team_id, event_id, event } = userChange.data
-			const changeKv = c.env.BRAIN_KV
-			const changeKey = `slack:evt:${event_id}`
-			if (changeKv) {
-				const seen = await changeKv.get(changeKey).catch(() => null)
-				if (seen) return c.json({ ok: true })
-			} else if (isSlackRetry(c.req.raw.headers)) {
-				return c.json({ ok: true })
-			}
-			const ws = await loadWorkspace(c.env, team_id)
-			if (!ws) return c.json({ ok: true })
-			const agent = (await getAgentByName(
-				c.env.COMPANY_BRAIN_AGENT,
-				ws.orgId,
-			)) as unknown as CompanyBrainAgent
-			c.executionCtx.waitUntil(
-				(async () => {
-					try {
-						await agent.onSlackUserChange({
-							teamId: team_id,
-							user: event.user,
-						})
-						if (changeKv) {
-							await changeKv
-								.put(changeKey, "1", {
-									expirationTtl: EVENT_DEDUP_TTL_SECONDS,
-								})
-								.catch(() => {})
-						}
-					} catch (err) {
-						console.error("[slack] onSlackUserChange failed:", err)
-					}
-				})(),
-			)
-			return c.json({ ok: true })
-		}
-
-		const parsed = SlackEnvelopeSchema.safeParse(envelope)
-		if (!parsed.success) {
-			console.warn("[slack] envelope parse failed:", parsed.error.message)
-			return c.json({ ok: true })
-		}
-		if (parsed.data.type === "url_verification") {
-			return c.json({ challenge: parsed.data.challenge })
-		}
-
-		const { team_id, event_id, event } = parsed.data
-
-		const kv = c.env.BRAIN_KV
-		const idemKey = `slack:evt:${event_id}`
-		if (kv) {
-			const seen = await kv.get(idemKey).catch(() => null)
-			if (seen) {
-				logSlackEvent("dedup skip", event, { event_id })
-				return c.json({ ok: true })
-			}
-		} else if (isSlackRetry(c.req.raw.headers)) {
-			logSlackEvent("retry skip", event, { event_id })
-			return c.json({ ok: true })
-		}
-
-		const markEventSeen = async (): Promise<void> => {
-			if (!kv) return
-			await kv
-				.put(idemKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
-				.catch(() => {})
-		}
-
-		if (isAgentSurfaceEvent(event)) {
-			logSlackEvent("agent surface", event, {
-				event_id,
-			})
-			c.executionCtx.waitUntil(markEventSeen())
-			return c.json({ ok: true })
-		}
-
-		if (isDebugReactionEvent(event) || isMuteReactionEvent(event)) {
-			const ws = await loadWorkspace(c.env, team_id)
-			if (!ws) return c.json({ ok: true })
-			logSlackEvent("reaction", event, {
-				event_id,
-				botUserId: ws.botUserId,
-				orgId: ws.orgId,
-			})
-			// Cast: the agents RPC stub type silently drops newly-added DO methods.
-			const agent = (await getAgentByName(
-				c.env.COMPANY_BRAIN_AGENT,
-				ws.orgId,
-			)) as unknown as CompanyBrainAgent
-			c.executionCtx.waitUntil(
-				(async () => {
-					try {
-						await agent.onSlackReaction({ teamId: team_id, event })
-						await markEventSeen()
-					} catch (err) {
-						console.error("[slack] onSlackReaction failed:", err)
-					}
-				})(),
-			)
-			return c.json({ ok: true })
-		}
-
-		if (isChannelMembershipEvent(event)) {
-			const ws = await loadWorkspace(c.env, team_id)
-			if (!ws) return c.json({ ok: true })
-			logSlackEvent("membership", event, {
-				event_id,
-				botUserId: ws.botUserId,
-				orgId: ws.orgId,
-			})
-			// Cast: the agents RPC stub type silently drops newly-added DO methods.
-			const agent = (await getAgentByName(
-				c.env.COMPANY_BRAIN_AGENT,
-				ws.orgId,
-			)) as unknown as CompanyBrainAgent
-			c.executionCtx.waitUntil(
-				(async () => {
-					try {
-						await agent.onSlackMembershipEvent({ teamId: team_id, event })
-						await markEventSeen()
-					} catch (err) {
-						console.error("[slack] onSlackMembershipEvent failed:", err)
-					}
-				})(),
-			)
-			return c.json({ ok: true })
-		}
-
-		const ws = await loadWorkspace(c.env, team_id)
-		const addressedElsewhere = Boolean(
-			ws &&
-				!isDirectMessage(event) &&
-				isAddressedToOtherSlackUser(event.text, ws.botUserId),
-		)
-		let isExplicitTurn =
-			!addressedElsewhere && isAnsweredEvent(event, ws?.botUserId)
-		let isChimeTurn = false
-		let addressedByName = false
-
-		if (
-			ws &&
-			!addressedElsewhere &&
-			!isExplicitTurn &&
-			isNameWakeCandidate(event, ws.botUserId)
-		) {
-			const aliases = await resolveBotAddressAliases(c.env, ws)
-			if (isBotAddressedByName(event.text, aliases)) {
-				isExplicitTurn = true
-				addressedByName = true
-				logSlackEvent("name wake", event, {
-					event_id,
-					botUserId: ws.botUserId,
-					orgId: ws.orgId,
-				})
-			}
-		}
-
-		if (!addressedElsewhere && !isExplicitTurn) {
-			isChimeTurn = ws ? isChimeInEvent(event, ws.botUserId) : false
-		}
-		const isContextTurn = Boolean(
-			ws && isContextRetentionEvent(event, ws.botUserId),
-		)
-
-		if (!isExplicitTurn && !isChimeTurn && !isContextTurn) {
-			logSlackEvent("ignored", event, {
-				event_id,
-				botUserId: ws?.botUserId,
-				reason: ws?.botUserId ? "not_answered" : "not_answered_no_bot_user_id",
-			})
-			return c.json({ ok: true })
-		}
-		if (!ws) {
-			// Explicit turns only (mention/DM/thread). Chime requires a linked workspace.
-			const fallbackToken = c.env.SLACK_BOT_TOKEN
-			if (isExplicitTurn && fallbackToken && event.channel) {
-				c.executionCtx.waitUntil(
-					postSlackMessage(
-						fallbackToken,
-						event.channel,
-						NOT_CONNECTED_TEXT,
-						event.thread_ts ?? event.ts,
-						NOT_CONNECTED_BLOCKS,
-					),
-				)
-			}
-			return c.json({ ok: true })
-		}
-
-		logSlackEvent(
-			isExplicitTurn
-				? "dispatch"
-				: isChimeTurn
-					? "chime dispatch"
-					: "context dispatch",
-			event,
-			{
-				event_id,
-				botUserId: ws.botUserId,
-				orgId: ws.orgId,
-				...(addressedElsewhere
-					? { routingReason: "directed_to_other_user" }
-					: {}),
-			},
-		)
-
-		// Same user message can race in via multiple event types before either
-		// finishes; lock on channel+ts for the lifetime of one turn.
-		const turnKey =
-			event.channel && event.ts
-				? isChimeTurn
-					? `slack:chime:${team_id}:${event.channel}:${event.ts}`
-					: isExplicitTurn
-						? `slack:turn:${team_id}:${event.channel}:${event.ts}`
-						: `slack:context:${team_id}:${event.channel}:${event.ts}`
-				: null
-		if (kv && turnKey) {
-			const inFlight = await kv.get(turnKey).catch(() => null)
-			if (inFlight) {
-				logSlackEvent("turn dedup skip", event, { event_id, turnKey })
-				return c.json({ ok: true })
-			}
-			await kv
-				.put(turnKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
-				.catch(() => {})
-		}
-
-		const message: SlackTurnMessage = {
-			teamId: team_id,
-			eventId: event_id,
-			event,
-			...(addressedByName ? { addressedByName: true } : {}),
-			workspace: ws,
-		}
-		const agent = await getAgentByName(c.env.COMPANY_BRAIN_AGENT, ws.orgId)
-		c.executionCtx.waitUntil(
+		const ws = await loadWorkspace(env, team_id)
+		if (!ws) return reply({ ok: true })
+		// Cast: the agents RPC stub type silently drops newly-added DO methods.
+		const agent = (await getAgentByName(
+			env.COMPANY_BRAIN_AGENT,
+			ws.orgId,
+		)) as unknown as CompanyBrainAgent
+		executionCtx.waitUntil(
 			(async () => {
 				try {
-					if (isExplicitTurn) {
-						await agent.onSlackEvent(message)
-					} else if (isChimeTurn) {
-						await agent.onSlackChimeIn(message)
-					} else if (isContextTurn) {
-						await agent.onSlackContextEvent(message)
+					const terminal = await agent.onSlackTeamJoin({
+						teamId: team_id,
+						user: event.user,
+					})
+					// Only dedup terminal outcomes so Slack's retries can redeliver
+					// after transient send failures.
+					if (terminal && joinKv) {
+						await joinKv
+							.put(joinKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
+							.catch(() => {})
 					}
-					await markEventSeen()
 				} catch (err) {
-					console.error(
-						`[slack] ${isExplicitTurn ? "onSlackEvent" : isChimeTurn ? "onSlackChimeIn" : isContextTurn ? "onSlackContextEvent" : "event"} failed:`,
-						err,
-					)
+					console.error("[slack] onSlackTeamJoin failed:", err)
 				}
 			})(),
 		)
+		return reply({ ok: true })
+	}
 
-		return c.json({ ok: true })
-	})
+	const userChange = SlackUserChangeEnvelopeSchema.safeParse(envelope)
+	if (userChange.success) {
+		const { team_id, event_id, event } = userChange.data
+		const changeKv = env.BRAIN_KV
+		const changeKey = `slack:evt:${event_id}`
+		if (changeKv) {
+			const seen = await changeKv.get(changeKey).catch(() => null)
+			if (seen) return reply({ ok: true })
+		} else if (isSlackRetry(headers)) {
+			return reply({ ok: true })
+		}
+		const ws = await loadWorkspace(env, team_id)
+		if (!ws) return reply({ ok: true })
+		const agent = (await getAgentByName(
+			env.COMPANY_BRAIN_AGENT,
+			ws.orgId,
+		)) as unknown as CompanyBrainAgent
+		executionCtx.waitUntil(
+			(async () => {
+				try {
+					await agent.onSlackUserChange({
+						teamId: team_id,
+						user: event.user,
+					})
+					if (changeKv) {
+						await changeKv
+							.put(changeKey, "1", {
+								expirationTtl: EVENT_DEDUP_TTL_SECONDS,
+							})
+							.catch(() => {})
+					}
+				} catch (err) {
+					console.error("[slack] onSlackUserChange failed:", err)
+				}
+			})(),
+		)
+		return reply({ ok: true })
+	}
+
+	const parsed = SlackEnvelopeSchema.safeParse(envelope)
+	if (!parsed.success) {
+		console.warn("[slack] envelope parse failed:", parsed.error.message)
+		return reply({ ok: true })
+	}
+	if (parsed.data.type === "url_verification") {
+		return reply({ challenge: parsed.data.challenge })
+	}
+
+	const { team_id, event_id, event } = parsed.data
+
+	const kv = env.BRAIN_KV
+	const idemKey = `slack:evt:${event_id}`
+	if (kv) {
+		const seen = await kv.get(idemKey).catch(() => null)
+		if (seen) {
+			logSlackEvent("dedup skip", event, { event_id })
+			return reply({ ok: true })
+		}
+	} else if (isSlackRetry(headers)) {
+		logSlackEvent("retry skip", event, { event_id })
+		return reply({ ok: true })
+	}
+
+	const markEventSeen = async (): Promise<void> => {
+		if (!kv) return
+		await kv
+			.put(idemKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
+			.catch(() => {})
+	}
+
+	if (isAgentSurfaceEvent(event)) {
+		logSlackEvent("agent surface", event, {
+			event_id,
+		})
+		executionCtx.waitUntil(markEventSeen())
+		return reply({ ok: true })
+	}
+
+	if (isDebugReactionEvent(event) || isMuteReactionEvent(event)) {
+		const ws = await loadWorkspace(env, team_id)
+		if (!ws) return reply({ ok: true })
+		logSlackEvent("reaction", event, {
+			event_id,
+			botUserId: ws.botUserId,
+			orgId: ws.orgId,
+		})
+		// Cast: the agents RPC stub type silently drops newly-added DO methods.
+		const agent = (await getAgentByName(
+			env.COMPANY_BRAIN_AGENT,
+			ws.orgId,
+		)) as unknown as CompanyBrainAgent
+		executionCtx.waitUntil(
+			(async () => {
+				try {
+					await agent.onSlackReaction({ teamId: team_id, event })
+					await markEventSeen()
+				} catch (err) {
+					console.error("[slack] onSlackReaction failed:", err)
+				}
+			})(),
+		)
+		return reply({ ok: true })
+	}
+
+	if (isChannelMembershipEvent(event)) {
+		const ws = await loadWorkspace(env, team_id)
+		if (!ws) return reply({ ok: true })
+		logSlackEvent("membership", event, {
+			event_id,
+			botUserId: ws.botUserId,
+			orgId: ws.orgId,
+		})
+		// Cast: the agents RPC stub type silently drops newly-added DO methods.
+		const agent = (await getAgentByName(
+			env.COMPANY_BRAIN_AGENT,
+			ws.orgId,
+		)) as unknown as CompanyBrainAgent
+		executionCtx.waitUntil(
+			(async () => {
+				try {
+					await agent.onSlackMembershipEvent({ teamId: team_id, event })
+					await markEventSeen()
+				} catch (err) {
+					console.error("[slack] onSlackMembershipEvent failed:", err)
+				}
+			})(),
+		)
+		return reply({ ok: true })
+	}
+
+	const ws = await loadWorkspace(env, team_id)
+	const addressedElsewhere = Boolean(
+		ws &&
+			!isDirectMessage(event) &&
+			isAddressedToOtherSlackUser(event.text, ws.botUserId),
+	)
+	let isExplicitTurn =
+		!addressedElsewhere && isAnsweredEvent(event, ws?.botUserId)
+	let isChimeTurn = false
+	let addressedByName = false
+
+	if (
+		ws &&
+		!addressedElsewhere &&
+		!isExplicitTurn &&
+		isNameWakeCandidate(event, ws.botUserId)
+	) {
+		const aliases = await resolveBotAddressAliases(env, ws)
+		if (isBotAddressedByName(event.text, aliases)) {
+			isExplicitTurn = true
+			addressedByName = true
+			logSlackEvent("name wake", event, {
+				event_id,
+				botUserId: ws.botUserId,
+				orgId: ws.orgId,
+			})
+		}
+	}
+
+	if (!addressedElsewhere && !isExplicitTurn) {
+		isChimeTurn = ws ? isChimeInEvent(event, ws.botUserId) : false
+	}
+	const isContextTurn = Boolean(
+		ws && isContextRetentionEvent(event, ws.botUserId),
+	)
+
+	if (!isExplicitTurn && !isChimeTurn && !isContextTurn) {
+		logSlackEvent("ignored", event, {
+			event_id,
+			botUserId: ws?.botUserId,
+			reason: ws?.botUserId ? "not_answered" : "not_answered_no_bot_user_id",
+		})
+		return reply({ ok: true })
+	}
+	if (!ws) {
+		// Explicit turns only (mention/DM/thread). Chime requires a linked workspace.
+		const fallbackToken = env.SLACK_BOT_TOKEN
+		if (isExplicitTurn && fallbackToken && event.channel) {
+			executionCtx.waitUntil(
+				postSlackMessage(
+					fallbackToken,
+					event.channel,
+					NOT_CONNECTED_TEXT,
+					event.thread_ts ?? event.ts,
+					NOT_CONNECTED_BLOCKS,
+				),
+			)
+		}
+		return reply({ ok: true })
+	}
+
+	logSlackEvent(
+		isExplicitTurn
+			? "dispatch"
+			: isChimeTurn
+				? "chime dispatch"
+				: "context dispatch",
+		event,
+		{
+			event_id,
+			botUserId: ws.botUserId,
+			orgId: ws.orgId,
+			...(addressedElsewhere
+				? { routingReason: "directed_to_other_user" }
+				: {}),
+		},
+	)
+
+	// Same user message can race in via multiple event types before either
+	// finishes; lock on channel+ts for the lifetime of one turn.
+	const turnKey =
+		event.channel && event.ts
+			? isChimeTurn
+				? `slack:chime:${team_id}:${event.channel}:${event.ts}`
+				: isExplicitTurn
+					? `slack:turn:${team_id}:${event.channel}:${event.ts}`
+					: `slack:context:${team_id}:${event.channel}:${event.ts}`
+			: null
+	if (kv && turnKey) {
+		const inFlight = await kv.get(turnKey).catch(() => null)
+		if (inFlight) {
+			logSlackEvent("turn dedup skip", event, { event_id, turnKey })
+			return reply({ ok: true })
+		}
+		await kv
+			.put(turnKey, "1", { expirationTtl: EVENT_DEDUP_TTL_SECONDS })
+			.catch(() => {})
+	}
+
+	const message: SlackTurnMessage = {
+		teamId: team_id,
+		eventId: event_id,
+		event,
+		...(addressedByName ? { addressedByName: true } : {}),
+		workspace: ws,
+	}
+	const agent = await getAgentByName(env.COMPANY_BRAIN_AGENT, ws.orgId)
+	executionCtx.waitUntil(
+		(async () => {
+			try {
+				if (isExplicitTurn) {
+					await agent.onSlackEvent(message)
+				} else if (isChimeTurn) {
+					await agent.onSlackChimeIn(message)
+				} else if (isContextTurn) {
+					await agent.onSlackContextEvent(message)
+				}
+				await markEventSeen()
+			} catch (err) {
+				console.error(
+					`[slack] ${isExplicitTurn ? "onSlackEvent" : isChimeTurn ? "onSlackChimeIn" : isContextTurn ? "onSlackContextEvent" : "event"} failed:`,
+					err,
+				)
+			}
+		})(),
+	)
+
+	return reply({ ok: true })
+
+}
+
+export const slackRoutes = new Hono<AppContext>()
 	.post("/interactions", async (c) => {
 		const rawBody = new Uint8Array(await c.req.raw.clone().arrayBuffer())
 		const signingSecret = (await slackCredentials(c.env))?.signingSecret ?? ""

@@ -1,4 +1,6 @@
+import * as Context from "effect/Context"
 import { Hono } from "hono"
+import { brainApi, WorkerRequest } from "./api"
 import { authRoutes } from "./auth/routes"
 import { sessionMiddleware } from "./auth/session"
 import { brainRoutes } from "./routes"
@@ -36,14 +38,27 @@ app.use("*", async (c, next) => {
 })
 app.use("*", sessionMiddleware)
 
+app.on(
+	["GET", "PATCH", "POST"],
+	["/health", "/brain/settings", "/brain/settings/", "/slack/events", "/brain/slack/events"],
+	(c) =>
+		brainApi.handler(
+			c.req.raw,
+			Context.make(WorkerRequest, {
+				env: c.env,
+				executionCtx: c.executionCtx as ExecutionContext,
+				org: c.get("org"),
+				memberRole: c.get("memberRole"),
+			}),
+		),
+)
+
 app.route("/setup", setupRoutes)
 app.route("/auth", authRoutes)
 // The app UI calls the API under /brain, as it did against the hosted API.
 app.route("/brain", brainRoutes)
 // Slack's event and interaction URLs in the app manifest predate that prefix.
 app.route("/slack", slackRoutes)
-
-app.get("/health", (c) => c.json({ ok: true }))
 
 // Everything else is the app UI; the asset handler serves index.html for
 // client-side routes, so only paths above ever reach this worker.
