@@ -1,0 +1,36 @@
+diff --git a/dist/effect-IriD2QG7.cjs b/dist/effect-IriD2QG7.cjs
+index 1a277814c2f0d4deda94061325969eec0df28fb5..e25da4fa6b34813c7af5f2d949aea8f009db6997 100644
+--- a/dist/effect-IriD2QG7.cjs
++++ b/dist/effect-IriD2QG7.cjs
+@@ -4,12 +4,7 @@ var index = require('./index-aBd5wZAR.cjs');
+ require('quansync');
+ 
+ async function getToJsonSchemaFn() {
+-  try {
+-    const { JSONSchema } = await import('effect');
+-    return (schema) => JSONSchema.make(schema);
+-  } catch {
+-    throw new index.MissingDependencyError("effect");
+-  }
++  throw new index.MissingDependencyError("effect");
+ }
+ 
+ exports.default = getToJsonSchemaFn;
+diff --git a/dist/effect-QlVUlMFu.js b/dist/effect-QlVUlMFu.js
+index 21ed04391d62f0a4d2cc4acf69a68e66ef4effe8..8e00104a51d3bdac084c482fb425c741e6a1b90f 100644
+--- a/dist/effect-QlVUlMFu.js
++++ b/dist/effect-QlVUlMFu.js
+@@ -2,12 +2,7 @@ import { M as MissingDependencyError } from './index-CLddUTqr.js';
+ import 'quansync';
+ 
+ async function getToJsonSchemaFn() {
+-  try {
+-    const { JSONSchema } = await import('effect');
+-    return (schema) => JSONSchema.make(schema);
+-  } catch {
+-    throw new MissingDependencyError("effect");
+-  }
++  throw new MissingDependencyError("effect");
+ }
+ 
+ export { getToJsonSchemaFn as default };
