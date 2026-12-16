@@ -14,7 +14,7 @@ interface __BaseEnv_Env {
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./src/worker");
-		durableNamespaces: "CompanyBrainAgent";
+		durableNamespaces: "CompanyBrainAgent" | "Sandbox";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

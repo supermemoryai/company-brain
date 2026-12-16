@@ -1,4 +1,5 @@
 import { configureFromEnv } from "../../config"
+import { withOwnDurableObjects } from "../../own-durable-objects"
 import { hydrateSecrets } from "../../setup/secrets"
 import { runInDbScope } from "@repo/db"
 import {
@@ -82,6 +83,10 @@ export function brainAgent(agent: CompanyBrainAgent): CompanyBrainAgentHandle {
 // first use so worker global startup stays under Cloudflare's validation budget.
 export class CompanyBrainAgent extends Agent<Env, CompanyBrainState> {
 	override initialState: CompanyBrainState = {}
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, withOwnDurableObjects(env))
+	}
 
 	waitUntil(promise: Promise<unknown>): void {
 		this.ctx.waitUntil(promise)

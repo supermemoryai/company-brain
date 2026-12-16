@@ -6,6 +6,7 @@ import { slackRoutes } from "./routes/slack"
 import { configureFromEnv } from "./config"
 import { ensureMigrated } from "./db/migrate"
 import { setupRoutes } from "./setup/routes"
+import { withOwnDurableObjects } from "./own-durable-objects"
 import { hydrateSecrets, rememberPublicUrl } from "./setup/secrets"
 import type { AppContext } from "./types"
 
@@ -51,4 +52,8 @@ app.notFound((c) =>
 	c.env.ASSETS.fetch(c.req.raw),
 )
 
-export default app
+export default {
+	fetch(request, env, ctx) {
+		return app.fetch(request, withOwnDurableObjects(env), ctx)
+	},
+} satisfies ExportedHandler<Env>

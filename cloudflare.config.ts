@@ -1,10 +1,9 @@
 import { bindings, defineConfig, defineContainer, exports } from "cf/config"
 
-const workerName = "company-brain"
 const workersPaid = false
 
 const sandbox = defineContainer({
-	name: `${workerName}-Sandbox`,
+	name: "company-brain-Sandbox",
 	image: { dockerfile: "./sandbox/Dockerfile" },
 	instanceType: "basic",
 	maxInstances: 10,
@@ -12,7 +11,7 @@ const sandbox = defineContainer({
 
 export default defineConfig({
 	worker: {
-		name: workerName,
+		name: "company-brain",
 		entrypoint: "src/worker.ts",
 		compatibilityDate: "2025-06-22",
 		compatibilityFlags: [
@@ -42,14 +41,6 @@ export default defineConfig({
 			CF_VERSION_METADATA: bindings.versionMetadata(),
 			DB: bindings.d1(),
 			BRAIN_KV: bindings.kv(),
-			COMPANY_BRAIN_AGENT: bindings.durableObject({
-				worker: workerName,
-				exportName: "CompanyBrainAgent",
-			}),
-			Sandbox: bindings.durableObject({
-				worker: workerName,
-				exportName: "Sandbox",
-			}),
 			GMAIL_FETCH_RATE_LIMITER: bindings.rateLimit({
 				namespace: "1101",
 				simple: { limit: 150, period: 10 },
