@@ -1,5 +1,5 @@
 import { generateId } from "@repo/lib/generate-id"
-import { runInTurn } from "../turn/dependency"
+import { runInTurn, waitAtMost } from "../turn/dependency"
 import { decryptToken } from "@/lib/crypto"
 import {
 	companyBrainDenialMessage,
@@ -214,6 +214,7 @@ const THREAD_CONTEXT_PAGE_SIZE = 200
 const THREAD_CONTEXT_MAX_MESSAGES = 600
 const THREAD_CONTEXT_MAX_PAGES = 4
 const THREAD_TRIAGE_CONTEXT_LIMIT = 50
+const MEMORY_WRITEBACK_WAIT_MS = 30_000
 const SLACK_ACK_REACTION = "ack"
 const SLACK_ACK_FALLBACK_REACTION = "white_check_mark"
 const SLACK_COMPLETED_REPLY_REACTION = "brain"
@@ -2868,41 +2869,41 @@ async function runSlackTurnInner(
 		turnDeadlineSignal(turnControlSignal)
 	const compute = runInTurn({ traceId, signal: turnAbortSignal }, () =>
 		computeTurn({
-		agent,
-		org,
-		userId: orgMember.userId,
-		actor,
-		question: displayQuestion,
-		threadText,
-		conversationMessages,
-		threadHistory: lazyThreadHistory,
-		threadParticipants,
-		workspaceGroups,
-		attachmentParts,
-		loc: `channel=${channel} ts=${ev.ts ?? "?"}`,
-		asker,
-		botIdentity,
-		directory,
-		progress: passiveInvestigation
-			? undefined
-			: fencedProgress(agent, turnControl, stream.progress),
-		interaction,
-		slackLookup,
-		mentionedSlackUserIds: mentionedSlackIds,
-		memoryTagSlackUserIds,
-		agentMainEffort: opts?.agentMainEffort,
-		obs: brainObs,
-		options: {
-			abortSignal: turnAbortSignal,
-			turnControl,
-			turnSteering,
-			onTerminalProposal: opts?.fiber
-				? (proposal) => opts.fiber?.checkpoint({ terminalProposal: proposal })
-				: undefined,
-			passiveInvestigation: passiveInvestigation
-				? { reason: passiveInvestigation.reason }
-				: undefined,
-		},
+			agent,
+			org,
+			userId: orgMember.userId,
+			actor,
+			question: displayQuestion,
+			threadText,
+			conversationMessages,
+			threadHistory: lazyThreadHistory,
+			threadParticipants,
+			workspaceGroups,
+			attachmentParts,
+			loc: `channel=${channel} ts=${ev.ts ?? "?"}`,
+			asker,
+			botIdentity,
+			directory,
+			progress: passiveInvestigation
+				? undefined
+				: fencedProgress(agent, turnControl, stream.progress),
+			interaction,
+			slackLookup,
+			mentionedSlackUserIds: mentionedSlackIds,
+			memoryTagSlackUserIds,
+			agentMainEffort: opts?.agentMainEffort,
+			obs: brainObs,
+			options: {
+				abortSignal: turnAbortSignal,
+				turnControl,
+				turnSteering,
+				onTerminalProposal: opts?.fiber
+					? (proposal) => opts.fiber?.checkpoint({ terminalProposal: proposal })
+					: undefined,
+				passiveInvestigation: passiveInvestigation
+					? { reason: passiveInvestigation.reason }
+					: undefined,
+			},
 		}),
 	)
 	try {
@@ -3308,15 +3309,19 @@ async function runSlackTurnInner(
 			isThreadTurnCurrent(agent, turnControl)
 		) {
 			const { writeMemories } = await import("../memory")
-			await writeMemories(
-				brainAgent(agent).env,
-				undefined,
-				org,
-				memoryWriterUserId,
-				memory,
-				memoryScope,
-				agent,
-				{ allowedPersonSlackUserIds: memoryTagSlackUserIds },
+			await waitAtMost(
+				{ traceId, name: "memory-writeback", ms: MEMORY_WRITEBACK_WAIT_MS },
+				() =>
+					writeMemories(
+						brainAgent(agent).env,
+						undefined,
+						org,
+						memoryWriterUserId,
+						memory,
+						memoryScope,
+						agent,
+						{ allowedPersonSlackUserIds: memoryTagSlackUserIds },
+					),
 			)
 		}
 	} finally {

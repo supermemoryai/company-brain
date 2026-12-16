@@ -5,7 +5,7 @@ import * as Schedule from "effect/Schedule"
 
 export type DependencyPolicy = {
 	name: string
-	timeoutMs: number
+	timeoutMs?: number
 	retries: number
 	retryStatuses: boolean
 	followsTurn: boolean
@@ -35,10 +35,17 @@ export const SUPERMEMORY_WRITE_POLICY: DependencyPolicy = {
 	followsTurn: false,
 }
 
-export const MODEL_POLICY: DependencyPolicy = {
+export const MODEL_STREAM_POLICY: DependencyPolicy = {
 	name: "model",
 	timeoutMs: 60_000,
 	retries: 1,
+	retryStatuses: false,
+	followsTurn: true,
+}
+
+export const MODEL_POLICY: DependencyPolicy = {
+	name: "model",
+	retries: 0,
 	retryStatuses: false,
 	followsTurn: true,
 }
@@ -75,6 +82,28 @@ export function runInTurn<T>(
 				.join(" ")
 			console.log(`[company-brain][${full.traceId}] dependency summary ${summary}`)
 		}),
+	)
+}
+
+// Stops the caller waiting on `run` after `ms`; the work itself carries on in the background.
+export function waitAtMost<T>(
+	step: { traceId: string; name: string; ms: number },
+	run: () => Promise<T>,
+): Promise<T | undefined> {
+	return Effect.runPromise(
+		Effect.tryPromise({ try: run, catch: (error) => error }).pipe(
+			Effect.timeoutOrElse({
+				duration: step.ms,
+				orElse: () =>
+					Effect.sync(() => {
+						console.warn(
+							`[company-brain][${step.traceId}] ${step.name} still running after ${step.ms}ms; continuing without it`,
+						)
+						return undefined
+					}),
+			}),
+			Effect.withSpan(`turn.${step.name}`),
+		),
 	)
 }
 
@@ -123,10 +152,12 @@ export function dependencyFetch(
 		const tag = scope ? `[${scope.traceId}]` : ""
 		const startedAt = Date.now()
 		let attempt = 0
+		let discarded: Response | undefined
 
 		const once = Effect.tryPromise({
 			try: (signal) => {
 				attempt += 1
+				void discarded?.body?.cancel().catch(() => {})
 				return fetch(input, {
 					...init,
 					signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
@@ -134,12 +165,17 @@ export function dependencyFetch(
 			},
 			catch: (error) => error,
 		}).pipe(
-			Effect.timeout(policy.timeoutMs),
-			Effect.flatMap((response) =>
-				policy.retryStatuses && isRetryableStatus(response.status)
-					? Effect.fail(new RetryableStatus(response))
-					: Effect.succeed(response),
-			),
+			(attemptEffect) =>
+				policy.timeoutMs === undefined
+					? attemptEffect
+					: Effect.timeout(attemptEffect, policy.timeoutMs),
+			Effect.flatMap((response) => {
+				if (!policy.retryStatuses || !isRetryableStatus(response.status)) {
+					return Effect.succeed(response)
+				}
+				discarded = response
+				return Effect.fail(new RetryableStatus(response))
+			}),
 		)
 
 		const program = once.pipe(
@@ -183,8 +219,9 @@ export function dependencyFetch(
 
 		const signal = policy.followsTurn ? scope?.signal : undefined
 		return Effect.runPromise(program, signal ? { signal } : undefined).catch((error: unknown) => {
+			if (signal?.aborted) throw signal.reason
 			if (Cause.isTimeoutError(error)) {
-				throw new DependencyTimeoutError(policy.name, op, policy.timeoutMs)
+				throw new DependencyTimeoutError(policy.name, op, policy.timeoutMs ?? 0)
 			}
 			throw error
 		})
@@ -210,6 +247,12 @@ export const supermemoryFetch = dependencyFetch((input, init) => {
 	return write ? SUPERMEMORY_WRITE_POLICY : SUPERMEMORY_READ_POLICY
 })
 
-export const modelFetch = dependencyFetch(MODEL_POLICY)
+export const modelFetch = dependencyFetch((input, init) => {
+	const url = input instanceof Request ? input.url : String(input)
+	const streaming =
+		url.includes("alt=sse") ||
+		(typeof init?.body === "string" && /"stream":\s*true/.test(init.body))
+	return streaming ? MODEL_STREAM_POLICY : MODEL_POLICY
+})
 
 export const webFetch = dependencyFetch(WEB_POLICY)
