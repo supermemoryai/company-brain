@@ -98,7 +98,7 @@ TypeScript on Cloudflare Workers, Durable Objects and D1, with memory on [superm
 
 ## Deploy in five minutes
 
-**1. Click deploy.** D1, KV, Durable Objects and Workers AI are provisioned for you. If you give the worker another name, set `workerName` in `cloudflare.config.ts` to match: the Durable Object bindings point at it.
+**1. Click deploy.** D1, KV, Durable Objects and Workers AI are provisioned for you.
 
 **2. Add two secrets** to the new worker, in the Cloudflare dashboard under *Settings → Variables and Secrets* (type: Secret), or with `cf workers secrets update <NAME> --worker <worker name>`:
 
