@@ -1,4 +1,6 @@
 import { slackCredentials } from "../../setup/config-store"
+import { deploymentOrg, joinDeployment } from "../../auth/claim"
+import { startSession } from "../../auth/session"
 import { ROLE_ADMIN, ROLE_OWNER } from "@repo/lib/permissions"
 import { getAgentByName } from "agents"
 import { Hono } from "hono"
@@ -145,6 +147,38 @@ function consumerAppOrigin(c: {
 
 function callbackUrl(env: Env): string {
 	return `${(env.PUBLIC_URL ?? "").replace(/\/$/, "")}/brain/slack/oauth/callback`
+}
+
+type InstallState = {
+	orgId: string | null
+	userId: string | null
+	returnTo?: string
+	fromSetup?: boolean
+}
+
+// The first install claims the deployment, so the installer's identity comes from the new bot token.
+async function installerProfile(botToken: string, slackUserId?: string) {
+	if (!slackUserId) return null
+	const url = new URL("https://slack.com/api/users.info")
+	url.searchParams.set("user", slackUserId)
+	const data = (await fetch(url, {
+		headers: { authorization: `Bearer ${botToken}` },
+	})
+		.then((res) => res.json())
+		.catch(() => null)) as {
+		ok?: boolean
+		user?: {
+			real_name?: string
+			profile?: { email?: string; real_name?: string; image_192?: string }
+		}
+	} | null
+	const email = data?.ok ? data.user?.profile?.email?.trim() : undefined
+	if (!email) return null
+	return {
+		email,
+		name: data?.user?.profile?.real_name || data?.user?.real_name,
+		image: data?.user?.profile?.image_192 ?? null,
+	}
 }
 
 function logSlackEvent(
@@ -1152,21 +1186,24 @@ export const slackRoutes = new Hono<AppContext>()
 	.get("/oauth/install", async (c) => {
 		const org = c.get("org")
 		const user = c.get("user")
-		if (!org || !user) return c.json({ error: "unauthorized" }, 401)
+		const fromSetup = c.req.query("from") === "setup"
+		if (org && user) {
+			const role = c.get("memberRole")
+			if (role !== ROLE_ADMIN && role !== ROLE_OWNER)
+				return c.json({ error: "admin only" }, 403)
 
-		const role = c.get("memberRole")
-		if (role !== ROLE_ADMIN && role !== ROLE_OWNER)
-			return c.json({ error: "admin only" }, 403)
-
-		const entitlement = await getCompanyBrainEntitlement(
-			c.env,
-			org.id,
-			(promise) => c.executionCtx.waitUntil(promise),
-		)
-		if (!entitlement.allowed) {
-			const target = new URL("/onboarding", consumerAppOrigin(c))
-			target.searchParams.set("trial", entitlement.reason ?? "required")
-			return c.redirect(target.toString(), 302)
+			const entitlement = await getCompanyBrainEntitlement(
+				c.env,
+				org.id,
+				(promise) => c.executionCtx.waitUntil(promise),
+			)
+			if (!entitlement.allowed) {
+				const target = new URL("/onboarding", consumerAppOrigin(c))
+				target.searchParams.set("trial", entitlement.reason ?? "required")
+				return c.redirect(target.toString(), 302)
+			}
+		} else if (await deploymentOrg(c.env)) {
+			return c.redirect("/auth/slack/login")
 		}
 
 		// The app UI is served by this worker, so the flow always returns here.
@@ -1176,11 +1213,15 @@ export const slackRoutes = new Hono<AppContext>()
 		)
 
 		const state = crypto.randomUUID()
-		await c.env.BRAIN_KV.put(
-			`slack:oauth:${state}`,
-			JSON.stringify({ orgId: org.id, userId: user.id, returnTo }),
-			{ expirationTtl: OAUTH_STATE_TTL_SECONDS },
-		)
+		const stateValue: InstallState = {
+			orgId: org?.id ?? null,
+			userId: user?.id ?? null,
+			returnTo,
+			fromSetup,
+		}
+		await c.env.BRAIN_KV.put(`slack:oauth:${state}`, JSON.stringify(stateValue), {
+			expirationTtl: OAUTH_STATE_TTL_SECONDS,
+		})
 
 		const url = new URL("https://slack.com/oauth/v2/authorize")
 		const credentials = await slackCredentials(c.env)
@@ -1194,20 +1235,39 @@ export const slackRoutes = new Hono<AppContext>()
 	.get("/oauth/callback", async (c) => {
 		const code = c.req.query("code")
 		const state = c.req.query("state")
-		if (!code || !state) return c.json({ error: "missing code/state" }, 400)
-
-		const stateRaw = await c.env.BRAIN_KV.get(`slack:oauth:${state}`).catch(
-			() => null,
-		)
-		if (!stateRaw) return c.json({ error: "invalid or expired state" }, 400)
-		await c.env.BRAIN_KV.delete(`slack:oauth:${state}`).catch(() => {})
-		const { orgId, userId, returnTo } = JSON.parse(stateRaw) as {
-			orgId: string
-			userId: string
-			returnTo?: string
+		const stateRaw = state
+			? await c.env.BRAIN_KV.get(`slack:oauth:${state}`).catch(() => null)
+			: null
+		if (stateRaw) await c.env.BRAIN_KV.delete(`slack:oauth:${state}`).catch(() => {})
+		const installState = stateRaw ? (JSON.parse(stateRaw) as InstallState) : null
+		if (c.req.query("error")) {
+			return c.redirect(
+				installState?.fromSetup || !installState ? "/setup?install=cancelled" : "/",
+			)
 		}
+		if (!code || !state) return c.json({ error: "missing code/state" }, 400)
+		if (!installState) return c.json({ error: "invalid or expired state" }, 400)
+		const { returnTo, fromSetup } = installState
+		let { orgId, userId } = installState
 
 		const oauth = await exchangeSlackOAuth(c.env, code, callbackUrl(c.env))
+		if (!orgId || !userId) {
+			const installer = await installerProfile(oauth.botToken, oauth.authedUserId)
+			if (!installer) {
+				return c.text("Slack didn't share the installer's email address.", 403)
+			}
+			const joined = await joinDeployment(c.env, {
+				teamId: oauth.teamId,
+				teamName: oauth.teamName ?? "Company",
+				...installer,
+			})
+			if (!joined.ok) return c.text(joined.message, joined.status)
+			orgId = joined.orgId
+			userId = joined.userId
+			await startSession(c, userId, orgId)
+		}
+		const ownerOrgId = orgId
+		const installerUserId = userId
 		const botTokenEnc = await encryptToken(
 			oauth.botToken,
 			c.env.ENCRYPTION_SECRET,
@@ -1216,11 +1276,11 @@ export const slackRoutes = new Hono<AppContext>()
 		try {
 			await upsertWorkspace(c.env, {
 				teamId: oauth.teamId,
-				orgId,
+				orgId: ownerOrgId,
 				botTokenEnc,
 				botUserId: oauth.botUserId,
 				teamName: oauth.teamName,
-				installedByUserId: userId,
+				installedByUserId: installerUserId,
 				scopes: oauth.scopes,
 				appId: oauth.appId,
 			})
@@ -1244,20 +1304,20 @@ export const slackRoutes = new Hono<AppContext>()
 				const [orgRow] = await db(c.env)
 					.select({ metadata: organization.metadata })
 					.from(organization)
-					.where(eq(organization.id, orgId))
+					.where(eq(organization.id, ownerOrgId))
 					.limit(1)
 
 				await bootstrapSlackWorkspace(c.env, {
-					orgId,
-					installerUserId: userId,
+					orgId: ownerOrgId,
+					installerUserId,
 					teamId: oauth.teamId,
 					teamName: oauth.teamName,
 					botToken: oauth.botToken,
 					slackUserId: oauth.authedUserId,
 				})
 				await greetSlackInstaller(c.env, {
-					orgId,
-					installerUserId: userId,
+					orgId: ownerOrgId,
+					installerUserId,
 					teamId: oauth.teamId,
 					botToken: oauth.botToken,
 					slackUserId: oauth.authedUserId,
@@ -1268,6 +1328,7 @@ export const slackRoutes = new Hono<AppContext>()
 			}),
 		)
 
+		if (fromSetup) return c.redirect("/setup")
 		const base = returnTo || c.env.PUBLIC_URL || new URL(c.req.url).origin
 		const dest = new URL(base)
 		dest.pathname = "/"

@@ -1,10 +1,9 @@
 import { Hono } from "hono"
-import { asc, db, eq, sql } from "@repo/db"
-import { member, organization, user } from "@repo/db/schema/auth"
+import { db, eq } from "@repo/db"
 import { slackWorkspace } from "@repo/db/schema/slack"
-import { ROLE_MEMBER, ROLE_OWNER } from "@repo/lib/permissions"
 import { slackCredentials } from "../setup/config-store"
 import type { AppContext } from "@/types"
+import { joinDeployment } from "./claim"
 import { endSession, startSession } from "./session"
 
 const STATE_TTL_SECONDS = 600
@@ -28,42 +27,11 @@ export function signInCallbackUrl(origin: string): string {
 	return `${origin}/auth/slack/callback`
 }
 
-function slugify(value: string): string {
-	return (
-		value
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/^-|-$/g, "")
-			.slice(0, 48) || "workspace"
-	)
-}
-
 function refuse(message: string, status: 400 | 403 | 409 = 403): Response {
 	return new Response(
 		`<!doctype html><meta charset="utf-8"><title>Sign in</title><body style="font:16px system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem"><h1 style="font-size:1.3rem">Can't sign you in</h1><p>${message}</p><p><a href="/">Back</a></p></body>`,
 		{ status, headers: { "content-type": "text/html; charset=utf-8" } },
 	)
-}
-
-/** The Slack team this deployment belongs to, once anyone has claimed it. */
-async function deploymentOrg(env: Env) {
-	const [org] = await db(env)
-		.select()
-		.from(organization)
-		.orderBy(asc(organization.createdAt))
-		.limit(1)
-	if (!org) return null
-	const [installed] = await db(env)
-		.select({ teamId: slackWorkspace.teamId })
-		.from(slackWorkspace)
-		.where(eq(slackWorkspace.orgId, org.id))
-		.limit(1)
-	const claimedTeam =
-		installed?.teamId ??
-		(typeof org.metadata?.slackTeamId === "string"
-			? org.metadata.slackTeamId
-			: null)
-	return { org, teamId: claimedTeam }
 }
 
 /**
@@ -169,69 +137,22 @@ export const authRoutes = new Hono<AppContext>()
 		}
 		const teamName = identity["https://slack.com/team_name"] ?? "Company"
 
-		let claimed = await deploymentOrg(c.env)
-		let firstSignIn = false
-		if (!claimed) {
-			const [created] = await db(c.env)
-				.insert(organization)
-				.values({
-					name: teamName,
-					slug: slugify(teamName),
-					metadata: { slackTeamId: teamId, slackTeamName: teamName },
-				})
-				.returning()
-			if (!created) return refuse("Couldn't create the organization.", 409)
-			// Two first sign-ins racing both insert; the oldest org wins.
-			claimed = await deploymentOrg(c.env)
-			firstSignIn = claimed?.org.id === created.id
-		}
-		if (!claimed) return refuse("Couldn't create the organization.", 409)
-		if (claimed.teamId && claimed.teamId !== teamId) {
-			return refuse(
-				`This Company Brain belongs to another Slack workspace. Sign in with your account on that workspace.`,
-			)
-		}
+		const joined = await joinDeployment(c.env, {
+			teamId,
+			teamName,
+			email,
+			name: identity.name,
+			image: identity.picture,
+		})
+		if (!joined.ok) return refuse(joined.message, joined.status)
 
-		const [existing] = await db(c.env)
-			.select({ id: user.id })
-			.from(user)
-			.where(sql`lower(${user.email}) = ${email}`)
-			.limit(1)
-		let userId = existing?.id
-		if (userId) {
-			await db(c.env)
-				.update(user)
-				.set({
-					name: identity.name || undefined,
-					image: identity.picture ?? null,
-					updatedAt: new Date(),
-				})
-				.where(eq(user.id, userId))
-		} else {
-			const [created] = await db(c.env)
-				.insert(user)
-				.values({ email, name: identity.name ?? email, image: identity.picture })
-				.returning({ id: user.id })
-			userId = created?.id
-		}
-		if (!userId) return refuse("Couldn't create your account.", 409)
-
-		await db(c.env)
-			.insert(member)
-			.values({
-				organizationId: claimed.org.id,
-				userId,
-				role: firstSignIn ? ROLE_OWNER : ROLE_MEMBER,
-			})
-			.onConflictDoNothing({ target: [member.organizationId, member.userId] })
-
-		await startSession(c, userId, claimed.org.id)
+		await startSession(c, joined.userId, joined.orgId)
 		// A fresh deployment still needs the bot installed, which /setup walks
 		// through; after that, sign-in lands in the app.
 		const [installed] = await db(c.env)
 			.select({ teamId: slackWorkspace.teamId })
 			.from(slackWorkspace)
-			.where(eq(slackWorkspace.orgId, claimed.org.id))
+			.where(eq(slackWorkspace.orgId, joined.orgId))
 			.limit(1)
 		return c.redirect(installed ? "/" : "/setup")
 	})
