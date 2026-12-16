@@ -1,8 +1,8 @@
 /**
  * Whether the container sandbox is set up. Containers need Workers Paid, so a
- * deployment turns this on with CONTAINER_SANDBOX="on" alongside the container
- * block in wrangler.jsonc. The Sandbox Durable Object is always bound; without
- * a container it just can't start one.
+ * deployment turns this on with `workersPaid` in cloudflare.config.ts, which sets
+ * CONTAINER_SANDBOX="on" and attaches the container. The Sandbox Durable Object is
+ * always bound; without a container it just can't start one.
  */
 export function containerSandboxEnabled(env: Env): boolean {
 	return env.CONTAINER_SANDBOX === "on" && Boolean(env.Sandbox)

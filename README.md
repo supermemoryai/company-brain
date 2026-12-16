@@ -98,18 +98,18 @@ TypeScript on Cloudflare Workers, Durable Objects and D1, with memory on [superm
 
 ## Deploy in five minutes
 
-**1. Click deploy.** It asks for two secrets:
+**1. Click deploy.** D1, KV, Durable Objects and Workers AI are provisioned for you.
+
+**2. Add two secrets** to the new worker, in the Cloudflare dashboard under *Settings → Variables and Secrets* (type: Secret), or with `cf workers secrets update <NAME> --worker <worker name>`:
 
 - `SUPERMEMORY_API_KEY`: where the brain keeps its memory. Get one at [console.supermemory.ai](https://console.supermemory.ai).
 - `MODEL_API_KEY`: an Anthropic, OpenAI, Google or xAI key, whichever you have. The brain works out the provider from the key. You pay the provider directly, no markup. An [OpenRouter](https://openrouter.ai) key works too, and reaches every provider's models through one account.
 
-Everything else is provisioned for you: D1, KV, Durable Objects and Workers AI.
+**3. Open `/setup`** on your new worker. It checks your keys, hands you a Slack app manifest with your URLs already filled in, and takes the Slack credentials back.
 
-**2. Open `/setup`** on your new worker. It checks your keys, hands you a Slack app manifest with your URLs already filled in, and takes the Slack credentials back.
+**4. Sign in with Slack.** The first person to sign in owns the deployment.
 
-**3. Sign in with Slack.** The first person to sign in owns the deployment.
-
-**4. Install to Slack**, and say hi. 👋
+**5. Install to Slack**, and say hi. 👋
 
 Your team signs in with Slack at `/` to see the brain's home, a live graph of everything it remembers, and settings for tools, models, proactivity, automations and skills.
 
@@ -124,7 +124,7 @@ Company Brain runs on Cloudflare's free plan. [Workers Paid](https://developers.
 
 Everything else works the same on both, including Code Mode: when the brain writes code to chain tool calls or crunch your team directory, it runs in [QuickJS](https://github.com/justjake/quickjs-emscripten) inside the worker, not on paid Dynamic Workers.
 
-To use the built-in container on Workers Paid, uncomment the **Workers Paid** block in `wrangler.jsonc`, set `CONTAINER_SANDBOX` to `"on"`, and redeploy.
+To use the built-in container on Workers Paid, set `workersPaid` to `true` in `cloudflare.config.ts` and redeploy.
 
 ---
 
@@ -136,7 +136,7 @@ cp .dev.vars.example .dev.vars   # fill in the two keys
 bun run dev
 ```
 
-If you've enabled the Workers Paid block, Docker has to be running for the sandbox container. Slack has to reach your machine, so point a tunnel at the dev server, set `PUBLIC_URL` in `.dev.vars` to the tunnel's URL, and create the Slack app from the tunnel's `/setup` page.
+`bun run dev` runs [`cf dev`](https://developers.cloudflare.com/cf/), Cloudflare's CLI, which needs Node.js alongside Bun. If you've set `workersPaid`, Docker has to be running for the sandbox container. Slack has to reach your machine, so point a tunnel at the dev server, set `PUBLIC_URL` in `.dev.vars` to the tunnel's URL, and create the Slack app from the tunnel's `/setup` page.
 
 After changing the schema in `src/db/schema`, run `bun run db:generate`. It writes the migration and bundles it into the worker, which applies it on its next request.
 

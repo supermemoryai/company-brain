@@ -24,7 +24,7 @@ const PROVIDER_NAMES: Record<string, string> = {
 }
 
 const SECRET_HOW =
-	"Add it in the Cloudflare dashboard under your worker → <em>Settings → Variables and Secrets</em> (type: Secret), or run <code>wrangler secret put NAME</code>, then reload this page."
+	"Add it in the Cloudflare dashboard under your worker → <em>Settings → Variables and Secrets</em> (type: Secret), or run <code>cf workers secrets update NAME --worker company-brain</code>, then reload this page."
 
 function escapeHtml(value: string): string {
 	return value.replace(
@@ -110,7 +110,7 @@ function extras(params: PageParams): string {
 			? "On, running on Daytona."
 			: params.sandbox === "container"
 				? "On, running on a Cloudflare container in your account."
-				: "Off, so the brain can't run code or work in repos. Set the <code>DAYTONA_API_KEY</code> secret to use Daytona on any plan. On Workers Paid you can use a built-in container instead: uncomment the <strong>Workers Paid</strong> block in <code>wrangler.jsonc</code>, set <code>CONTAINER_SANDBOX</code> to <code>\"on\"</code>, and redeploy."
+				: "Off, so the brain can't run code or work in repos. Set the <code>DAYTONA_API_KEY</code> secret to use Daytona on any plan. On Workers Paid you can use a built-in container instead: set <code>workersPaid</code> to <code>true</code> in <code>cloudflare.config.ts</code> and redeploy."
 	return `<details class="extras">
 	<summary>Optional: code sandbox, web search and plan</summary>
 	<p><strong>Code sandbox.</strong> ${sandbox}</p>
