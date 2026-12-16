@@ -1,4 +1,5 @@
 import { generateId } from "@repo/lib/generate-id"
+import { runInTurn } from "../turn/dependency"
 import { decryptToken } from "@/lib/crypto"
 import {
 	companyBrainDenialMessage,
@@ -2865,7 +2866,8 @@ async function runSlackTurnInner(
 		: turnControl.signal
 	const { deadline: turnDeadline, signal: turnAbortSignal } =
 		turnDeadlineSignal(turnControlSignal)
-	const compute = computeTurn({
+	const compute = runInTurn({ traceId, signal: turnAbortSignal }, () =>
+		computeTurn({
 		agent,
 		org,
 		userId: orgMember.userId,
@@ -2901,7 +2903,8 @@ async function runSlackTurnInner(
 				? { reason: passiveInvestigation.reason }
 				: undefined,
 		},
-	})
+		}),
+	)
 	try {
 		const out = await raceWithAbortSignal(compute, turnAbortSignal)
 		if (out.status === "suspended") {

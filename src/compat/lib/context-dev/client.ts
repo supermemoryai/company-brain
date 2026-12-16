@@ -1,4 +1,5 @@
 import ContextDev from "context.dev"
+import { webFetch } from "../../../brain/turn/dependency"
 import type {
 	WebSearchParams,
 	WebSearchResponse,
@@ -62,6 +63,7 @@ function client(env: Env, timeoutMS: number): ContextDev {
 		// maxRetries defaults to 2 AND retries timeouts, so our 15s bound would really be 45s.
 		// 429s get their own Retry-After-aware schedule below instead.
 		maxRetries: 0,
+		fetch: webFetch,
 	})
 }
 

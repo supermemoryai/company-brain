@@ -95,11 +95,13 @@ export async function searchBrain(
 	// asker is in many private channels doesn't fan out into one huge burst of
 	// vector queries (connection-pool / vector-service load).
 	const CONTAINER_SEARCH_CONCURRENCY = 6
-	const searches: Awaited<ReturnType<typeof searchContainer>>[] = []
-	for (let i = 0; i < containerTags.length; i += CONTAINER_SEARCH_CONCURRENCY) {
-		const batch = containerTags.slice(i, i + CONTAINER_SEARCH_CONCURRENCY)
-		searches.push(...(await Promise.all(batch.map(searchContainer))))
-	}
+	const searches = await deps.Effect.runPromise(
+		deps.Effect.forEach(
+			containerTags,
+			(tag) => deps.Effect.promise(() => searchContainer(tag)),
+			{ concurrency: CONTAINER_SEARCH_CONCURRENCY },
+		),
+	)
 	const byId = new Map<string, (typeof searches)[number]["results"][number]>()
 	let duplicates = 0
 	for (const result of searches.flatMap((search) => search.results)) {

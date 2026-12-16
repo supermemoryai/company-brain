@@ -4,6 +4,7 @@ import { createOpenAI } from "@ai-sdk/openai"
 import { createXai } from "@ai-sdk/xai"
 import type { LanguageModel } from "ai"
 import { createAiGateway } from "ai-gateway-provider"
+import { modelFetch } from "./dependency"
 import { captureException } from "@/lib/capture"
 import {
 	getModelInfo,
@@ -77,6 +78,7 @@ function openRouterModel(modelName: SupportedModel, apiKey: string, env: Env) {
 		apiKey,
 		baseURL: openRouterBaseUrl(env),
 		headers: { "X-Title": "Company Brain" },
+		fetch: modelFetch,
 	}).chat(openRouterModelId(modelName))
 }
 
@@ -119,13 +121,13 @@ export function brainProviderModel(
 	const apiKey = apiKeyOverride ?? providerKey(provider, env) ?? ""
 	switch (provider) {
 		case "xai":
-			return createXai({ apiKey }).responses(modelId)
+			return createXai({ apiKey, fetch: modelFetch }).responses(modelId)
 		case "openai":
-			return createOpenAI({ apiKey })(modelId)
+			return createOpenAI({ apiKey, fetch: modelFetch })(modelId)
 		case "anthropic":
-			return createAnthropic({ apiKey })(modelId)
+			return createAnthropic({ apiKey, fetch: modelFetch })(modelId)
 		case "google":
-			return createGoogleGenerativeAI({ apiKey })(modelId)
+			return createGoogleGenerativeAI({ apiKey, fetch: modelFetch })(modelId)
 	}
 }
 

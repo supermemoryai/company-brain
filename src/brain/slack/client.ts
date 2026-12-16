@@ -9,6 +9,8 @@ import {
 	toSlackMrkdwn,
 } from "./format"
 
+import { slackFetch } from "../turn/dependency"
+
 const SLACK_API = "https://slack.com/api"
 const SLACK_FILE_UPLOAD_TIMEOUT_MS = 30_000
 
@@ -210,7 +212,7 @@ async function postSlackMessageRaw(
 		console.warn("[slack] chat.postMessage skipped: missing channel")
 		return { ok: false, error: "missing_channel" }
 	}
-	const res = await fetch(`${SLACK_API}/chat.postMessage`, {
+	const res = await slackFetch(`${SLACK_API}/chat.postMessage`, {
 		method: "POST",
 		headers: {
 			"content-type": "application/json; charset=utf-8",
@@ -249,7 +251,7 @@ export async function postSlackMessage(
 		console.warn("[slack] chat.postMessage skipped: missing channel")
 		return undefined
 	}
-	const res = await fetch(`${SLACK_API}/chat.postMessage`, {
+	const res = await slackFetch(`${SLACK_API}/chat.postMessage`, {
 		method: "POST",
 		headers: {
 			"content-type": "application/json; charset=utf-8",
@@ -290,7 +292,7 @@ export async function inviteSlackUserToChannel(
 	{ ok: true } | { ok: false; error: string; retryAfterSeconds?: number }
 > {
 	try {
-		const response = await fetch(`${SLACK_API}/conversations.invite`, {
+		const response = await slackFetch(`${SLACK_API}/conversations.invite`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -340,7 +342,7 @@ export async function postSlackMessageIdempotent(
 ): Promise<SlackPostResult> {
 	const sentAt = Date.now() / 1000
 	try {
-		const response = await fetch(`${SLACK_API}/chat.postMessage`, {
+		const response = await slackFetch(`${SLACK_API}/chat.postMessage`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -394,7 +396,7 @@ export async function postSlackEphemeral(
 		return false
 	}
 	try {
-		const res = await fetch(`${SLACK_API}/chat.postEphemeral`, {
+		const res = await slackFetch(`${SLACK_API}/chat.postEphemeral`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -530,7 +532,7 @@ export async function getSlackMessageBlocks(
 			inclusive: "true",
 			limit: "2",
 		})
-		const res = await fetch(`${SLACK_API}/conversations.replies?${params}`, {
+		const res = await slackFetch(`${SLACK_API}/conversations.replies?${params}`, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -561,7 +563,7 @@ export async function updateSlackMessage(
 	blocks?: unknown[],
 ): Promise<boolean> {
 	try {
-		const res = await fetch(`${SLACK_API}/chat.update`, {
+		const res = await slackFetch(`${SLACK_API}/chat.update`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -594,7 +596,7 @@ export async function deleteSlackMessage(
 	ts: string,
 ): Promise<boolean> {
 	try {
-		const res = await fetch(`${SLACK_API}/chat.delete`, {
+		const res = await slackFetch(`${SLACK_API}/chat.delete`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -619,7 +621,7 @@ export async function getSlackMessagePermalink(
 	messageTs: string,
 ): Promise<string | undefined> {
 	try {
-		const res = await fetch(`${SLACK_API}/chat.getPermalink`, {
+		const res = await slackFetch(`${SLACK_API}/chat.getPermalink`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -658,7 +660,7 @@ export async function getSlackMessageReactions(
 		const url = new URL(`${SLACK_API}/reactions.get`)
 		url.searchParams.set("channel", channel)
 		url.searchParams.set("timestamp", messageTs)
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -833,7 +835,7 @@ export async function updateSlackInteractionResponse(
 ): Promise<boolean> {
 	if (!responseUrl) return false
 	try {
-		const res = await fetch(responseUrl, {
+		const res = await slackFetch(responseUrl, {
 			method: "POST",
 			headers: { "content-type": "application/json; charset=utf-8" },
 			body: JSON.stringify({
@@ -861,7 +863,7 @@ export async function deleteSlackInteractionResponse(
 ): Promise<boolean> {
 	if (!responseUrl) return false
 	try {
-		const res = await fetch(responseUrl, {
+		const res = await slackFetch(responseUrl, {
 			method: "POST",
 			headers: { "content-type": "application/json; charset=utf-8" },
 			body: JSON.stringify({ delete_original: true }),
@@ -1095,7 +1097,7 @@ export async function startSlackStream(
 ): Promise<string | undefined> {
 	if (!channel || !threadTs) return undefined
 	try {
-		const res = await fetch(`${SLACK_API}/chat.startStream`, {
+		const res = await slackFetch(`${SLACK_API}/chat.startStream`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1175,7 +1177,7 @@ export async function appendSlackStreamChunks(
 ): Promise<boolean> {
 	if (!chunks.length) return true
 	try {
-		const res = await fetch(`${SLACK_API}/chat.appendStream`, {
+		const res = await slackFetch(`${SLACK_API}/chat.appendStream`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1213,7 +1215,7 @@ export async function stopSlackStream(
 				}))
 			: []
 		const chunks = [...(options?.chunks ?? []), ...markdownChunks]
-		const res = await fetch(`${SLACK_API}/chat.stopStream`, {
+		const res = await slackFetch(`${SLACK_API}/chat.stopStream`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1240,7 +1242,7 @@ export async function getSlackBotIdentity(
 	botToken: string,
 ): Promise<{ userId?: string; botId?: string }> {
 	try {
-		const res = await fetch(`${SLACK_API}/auth.test`, {
+		const res = await slackFetch(`${SLACK_API}/auth.test`, {
 			method: "POST",
 			headers: { authorization: `Bearer ${botToken}` },
 		})
@@ -1302,7 +1304,7 @@ export async function lookupSlackConversationInfo(
 	try {
 		const url = new URL(`${SLACK_API}/conversations.info`)
 		url.searchParams.set("channel", channel)
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -1402,7 +1404,7 @@ export async function openSlackConversation(
 ): Promise<string | undefined> {
 	if (!userId) return undefined
 	try {
-		const res = await fetch(`${SLACK_API}/conversations.open`, {
+		const res = await slackFetch(`${SLACK_API}/conversations.open`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1436,7 +1438,7 @@ export async function lookupSlackUserByEmail(
 	try {
 		const url = new URL(`${SLACK_API}/users.lookupByEmail`)
 		url.searchParams.set("email", email)
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -1466,7 +1468,7 @@ export async function setAssistantThreadStatus(
 ): Promise<boolean> {
 	if (!channelId || !threadTs) return false
 	try {
-		const res = await fetch(`${SLACK_API}/assistant.threads.setStatus`, {
+		const res = await slackFetch(`${SLACK_API}/assistant.threads.setStatus`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1515,7 +1517,7 @@ export async function addSlackReactionDetailed(
 ): Promise<SlackReactionAddResult> {
 	if (!channel || !timestamp) return { ok: false, error: "missing_target" }
 	try {
-		const res = await fetch(`${SLACK_API}/reactions.add`, {
+		const res = await slackFetch(`${SLACK_API}/reactions.add`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1568,7 +1570,7 @@ export async function removeSlackReaction(
 ): Promise<void> {
 	if (!channel || !timestamp) return
 	try {
-		const res = await fetch(`${SLACK_API}/reactions.remove`, {
+		const res = await slackFetch(`${SLACK_API}/reactions.remove`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -1673,7 +1675,7 @@ export async function getSlackChannelHistoryPage(
 		url.searchParams.set("inclusive", "true")
 		url.searchParams.set("limit", String(Math.min(opts.limit ?? 100, 200)))
 		if (opts.cursor) url.searchParams.set("cursor", opts.cursor)
-		const response = await fetch(url, {
+		const response = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await response.json().catch(() => ({}))) as {
@@ -1720,7 +1722,7 @@ export async function getSlackThreadHistoryPage(
 		url.searchParams.set("ts", threadTs)
 		url.searchParams.set("limit", String(Math.min(opts.limit ?? 100, 200)))
 		if (opts.cursor) url.searchParams.set("cursor", opts.cursor)
-		const response = await fetch(url, {
+		const response = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await response.json().catch(() => ({}))) as {
@@ -1899,7 +1901,7 @@ async function slackFetchWithRetry(
 	maxRetries = 3,
 ): Promise<Response> {
 	for (let attempt = 0; ; attempt++) {
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		if (res.status !== 429 || attempt >= maxRetries) return res
@@ -2108,7 +2110,7 @@ export async function lookupSlackUserInfo(
 	try {
 		const url = new URL(`${SLACK_API}/users.info`)
 		url.searchParams.set("user", userId)
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -2182,7 +2184,7 @@ export async function listSlackUsersPage(
 		const url = new URL(`${SLACK_API}/users.list`)
 		url.searchParams.set("limit", String(Math.min(opts.limit ?? 200, 200)))
 		if (opts.cursor) url.searchParams.set("cursor", opts.cursor)
-		const response = await fetch(url, {
+		const response = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await response.json().catch(() => ({}))) as {
@@ -2225,7 +2227,7 @@ export async function getSlackTeamDirectory(
 			const url = new URL(`${SLACK_API}/users.list`)
 			url.searchParams.set("limit", "200")
 			if (cursor) url.searchParams.set("cursor", cursor)
-			const res = await fetch(url, {
+			const res = await slackFetch(url, {
 				headers: { authorization: `Bearer ${botToken}` },
 			})
 			const data = (await res.json()) as {
@@ -2263,7 +2265,7 @@ export async function getSlackUserGroups(
 		const url = new URL(`${SLACK_API}/usergroups.list`)
 		url.searchParams.set("include_users", "true")
 		url.searchParams.set("include_disabled", "false")
-		const res = await fetch(url, {
+		const res = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await res.json()) as {
@@ -2330,7 +2332,7 @@ export async function listSlackPublicChannelsPage(
 		url.searchParams.set("include_num_members", "true")
 		url.searchParams.set("limit", String(Math.min(opts.limit ?? 200, 200)))
 		if (opts.cursor) url.searchParams.set("cursor", opts.cursor)
-		const response = await fetch(url, {
+		const response = await slackFetch(url, {
 			headers: { authorization: `Bearer ${botToken}` },
 		})
 		const data = (await response.json().catch(() => ({}))) as {
@@ -2403,7 +2405,7 @@ export async function joinSlackPublicChannel(
 	channel: string,
 ): Promise<SlackJoinResult> {
 	try {
-		const response = await fetch(`${SLACK_API}/conversations.join`, {
+		const response = await slackFetch(`${SLACK_API}/conversations.join`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json; charset=utf-8",
@@ -2563,7 +2565,7 @@ export async function uninstallSlackApp(
 	env: Env,
 ): Promise<SlackUninstallOutcome> {
 	try {
-		const res = await fetch(`${SLACK_API}/apps.uninstall`, {
+		const res = await slackFetch(`${SLACK_API}/apps.uninstall`, {
 			method: "POST",
 			headers: {
 				Authorization: `Bearer ${botToken}`,
@@ -2595,7 +2597,7 @@ async function revokeSlackToken(
 	botToken: string,
 ): Promise<SlackUninstallOutcome> {
 	try {
-		const res = await fetch(`${SLACK_API}/auth.revoke`, {
+		const res = await slackFetch(`${SLACK_API}/auth.revoke`, {
 			method: "POST",
 			headers: { Authorization: `Bearer ${botToken}` },
 		})
@@ -2629,7 +2631,7 @@ export async function exchangeSlackOAuth(
 		code,
 		redirect_uri: redirectUri,
 	})
-	const res = await fetch(`${SLACK_API}/oauth.v2.access`, {
+	const res = await slackFetch(`${SLACK_API}/oauth.v2.access`, {
 		method: "POST",
 		headers: { "content-type": "application/x-www-form-urlencoded" },
 		body,
